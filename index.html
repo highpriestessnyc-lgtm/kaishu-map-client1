@@ -456,7 +456,7 @@
       <input id="inAddr" type="text" placeholder="例）35.6812, 139.7671（空欄でもOK）">
     </div>
     <button class="btn ghost" id="btnSearchPos" style="margin-bottom:10px; width:100%;">🔍 位置を検索してみる（コンビニ等は当たりやすい）</button>
-    <div class="hint">検索は任意です。当たらなくても保存できます（未検索なら仮ピン、保存後は地図でドラッグ調整）。座標を貼るとそれが最優先で使われます。</div>
+    <div class="hint">住所を入れて保存すると、自動で地図にピンが落ちます。見つからない時だけ仮ピンになるので、保存後に地図でドラッグして合わせてください。座標を貼るとそれが最優先で使われます。</div>
     <div class="candidate-list" id="candidateList"></div>
     <div class="field">
       <label>コース</label>
@@ -767,6 +767,19 @@
     renderAll();
     if(newVal) showToast('✓ 回収済 ' + collectedTimeLabel(id) + ' を記録しました');
     setCollectedRow(id, newVal, ts);
+  }
+
+  // 表示中のピンが全部入るように地図を合わせる（初期位置が遠くてもピンを見失わない）
+  function fitToPins(){
+    if(!map) return;
+    const pts = visibleTodays()
+      .filter(l => l.lat != null && l.lng != null)
+      .map(l => [l.lat, l.lng]);
+    if(pts.length === 1){
+      map.setView(pts[0], Math.max(map.getZoom(), 15));
+    } else if(pts.length > 1){
+      map.fitBounds(pts, {padding: [40, 40], maxZoom: 16});
+    }
   }
 
   function renderMarkers(){
@@ -1297,6 +1310,7 @@
         appView = 'work';
         showView();
         renderAll();
+        fitToPins();
       };
     });
     wrap.querySelectorAll('.cc-edit').forEach(btn => {
@@ -1660,7 +1674,44 @@
     return {lat, lng};
   }
 
-  async function geocodeCandidates(q){
+  // 住所の表記ゆれを吸収する（全角数字・郵便番号・建物名・番地の枝番など）
+  function addressVariants(q){
+    let s = (q || '')
+      .replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+      .replace(/[－−―]/g, '-')
+      .replace(/〒\s*\d{3}-?\d{4}\s*/g, '')
+      .trim();
+    const out = [];
+    const push = v => { v = (v || '').trim(); if(v && !out.includes(v)) out.push(v); };
+    push(s);
+    push(s.split(/[\s　]+/)[0]);               // 建物名・部屋番号を落とす
+    let t = s.split(/[\s　]+/)[0];
+    while(/-\d+$/.test(t)){                     // 1-2-3 → 1-2 → 1 と段階的に緩める
+      t = t.replace(/-\d+$/, '');
+      push(t);
+    }
+    push(s.replace(/(\d+)番地.*$/, '$1'));      // ○番地○号 → ○
+    push(s.replace(/(\d+)号.*$/, '$1'));
+    return out;
+  }
+
+  // 国土地理院の住所検索（日本の住所に強い。座標は [経度, 緯度] の順で返る）
+  async function geocodeGSI(q){
+    const res = await fetch('https://msearch.gsi.go.jp/address-search/AddressSearch?q=' + encodeURIComponent(q));
+    if(!res.ok) return [];
+    const data = await res.json();
+    if(!Array.isArray(data)) return [];
+    return data
+      .filter(d => d && d.geometry && Array.isArray(d.geometry.coordinates))
+      .map(d => ({
+        lat: parseFloat(d.geometry.coordinates[1]),
+        lng: parseFloat(d.geometry.coordinates[0]),
+        label: (d.properties && d.properties.title) || q
+      }))
+      .filter(d => !isNaN(d.lat) && !isNaN(d.lng));
+  }
+
+  async function geocodeNominatim(q){
     const c = currentPos || DEFAULT_CENTER;
     const d = 0.045;
     const viewbox = (c.lng-d)+','+(c.lat+d)+','+(c.lng+d)+','+(c.lat-d);
@@ -1668,13 +1719,41 @@
       const url = 'https://nominatim.openstreetmap.org/search?format=json&limit=6&countrycodes=jp&viewbox='+viewbox
         + (strict ? '&bounded=1' : '') + '&addressdetails=1&q=' + encodeURIComponent(q);
       const res = await fetch(url);
-      if(!res.ok) throw new Error('geocode failed');
+      if(!res.ok) return [];
       const data = await res.json();
-      return data.map(d => ({lat: parseFloat(d.lat), lng: parseFloat(d.lon), label: d.display_name}));
+      return data.map(x => ({lat: parseFloat(x.lat), lng: parseFloat(x.lon), label: x.display_name}));
     }
     let list = await run(true);
     if(list.length === 0) list = await run(false);
     return list;
+  }
+
+  // 住所らしい入力は地理院を優先し、店名・地名はOSM検索に回す。両方を統合して重複を除く
+  async function geocodeCandidates(q){
+    const looksAddress = /[都道府県市区町村郡]|[0-9０-９]+[-－][0-9０-９]+|丁目|番地/.test(q);
+    let list = [];
+    if(looksAddress){
+      for(const v of addressVariants(q)){
+        try{ list = await geocodeGSI(v); }catch(e){ list = []; }
+        if(list.length) break;
+      }
+    }
+    if(list.length === 0){
+      try{ list = await geocodeNominatim(q); }catch(e){ list = []; }
+    }
+    if(list.length === 0 && !looksAddress){
+      for(const v of addressVariants(q)){
+        try{ list = await geocodeGSI(v); }catch(e){ list = []; }
+        if(list.length) break;
+      }
+    }
+    const seen = new Set();
+    return list.filter(x => {
+      const k = x.lat.toFixed(5) + ',' + x.lng.toFixed(5);
+      if(seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    }).slice(0, 6);
   }
 
   function renderCandidates(list, statusEl){
@@ -1744,21 +1823,35 @@
       return;
     }
 
-    // 優先順位: ①座標の直接貼り付け ②検索で選んだ候補 ③(編集時)既存位置を維持 ④新規はエリア付近に仮置き
+    // 優先順位: ①座標の直接貼り付け ②検索で選んだ候補 ③住所から自動検索してピン
+    //            ④(編集時・住所変更なし)既存位置を維持 ⑤見つからなければ仮ピン
     const parsed = tryParseLatLng(addrInput);
-    let geo, autoDefaulted = false, positionChanged = true;
+    let geo, autoDefaulted = false, positionChanged = true, matchedLabel = '';
 
     if(parsed){
       geo = parsed;
     } else if(searchedGeo){
       geo = searchedGeo;
-    } else if(editingId){
+    } else if(addrInput && (!editingId || addrInput !== (locations.find(l => l.id === editingId) || {}).address)){
+      // 住所が入っていれば、検索ボタンを押さなくても保存時に自動でピンを落とす
+      statusEl.textContent = '住所から場所を探しています…';
+      statusEl.className = 'status-msg';
+      let list = [];
+      try{ list = await geocodeCandidates(addrInput); }catch(e){ list = []; }
+      if(list.length){
+        geo = {lat: list[0].lat, lng: list[0].lng};
+        matchedLabel = list[0].label;
+      }
+    }
+
+    if(!geo && editingId){
       // 住所を打ち替えていない場合は既存の位置を維持（ドラッグで置いた位置を勝手に動かさない）
       const existing = locations.find(l => l.id === editingId);
       geo = {lat: existing.lat, lng: existing.lng};
       positionChanged = false;
-    } else {
-      // 新規かつ座標未指定 → 今のエリア付近に仮ピン
+    }
+    if(!geo){
+      // 見つからなかった → 今のエリア付近に仮ピン（ドラッグで調整）
       const c = currentPos || (map ? map.getCenter() : DEFAULT_CENTER);
       geo = {lat: c.lat, lng: c.lng};
       autoDefaulted = true;
@@ -1766,12 +1859,17 @@
 
     let mapAddress;
     if(positionChanged){
-      mapAddress = await reverseGeocode(geo.lat, geo.lng);
+      mapAddress = matchedLabel || await reverseGeocode(geo.lat, geo.lng);
       if(parsed) document.getElementById('inAddr').value = mapAddress || addrInput;
     }
 
     await commitSave(geo, mapAddress);
-    showToast(autoDefaulted ? '保存しました。地図でピンをドラッグして正確な位置に合わせてください' : '保存しました');
+    if(map && currentTab === 'map'){
+      map.flyTo([geo.lat, geo.lng], Math.max(map.getZoom(), 16));
+    }
+    showToast(autoDefaulted
+      ? '保存しました。住所が見つからなかったので、地図でピンをドラッグして位置を合わせてください'
+      : (matchedLabel ? '保存しました。ピンは「' + matchedLabel + '」に置きました' : '保存しました'));
   };
 
   // ---- CSV一括インポート ----
@@ -1786,19 +1884,9 @@
   async function geocodeAddressForImport(q){
     if(!q) return null;
     try{
-      const c = currentPos || DEFAULT_CENTER;
-      const d = 0.045;
-      const viewbox = (c.lng-d)+','+(c.lat+d)+','+(c.lng+d)+','+(c.lat-d);
-      let url = 'https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=jp&viewbox='+viewbox+'&bounded=1&q='+encodeURIComponent(q);
-      let res = await fetch(url);
-      let data = res.ok ? await res.json() : [];
-      if(!data.length){
-        url = 'https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=jp&viewbox='+viewbox+'&q='+encodeURIComponent(q);
-        res = await fetch(url);
-        data = res.ok ? await res.json() : [];
-      }
-      if(!data.length) return null;
-      return {lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon)};
+      const list = await geocodeCandidates(q);
+      if(!list.length) return null;
+      return {lat: list[0].lat, lng: list[0].lng, label: list[0].label};
     }catch(e){ return null; }
   }
 
@@ -1844,8 +1932,8 @@
           let mapAddress = '';
           if(address){
             geo = await geocodeAddressForImport(address);
-            if(geo) mapAddress = address; // 住所検索がヒットした場合はその住所をそのまま採用
-            await new Promise(r => setTimeout(r, 1100)); // Nominatimのレート制限(1req/秒)対策
+            if(geo) mapAddress = geo.label || address;
+            await new Promise(r => setTimeout(r, 300)); // 検索先への負荷を抑える間隔
           }
           if(!geo){
             const c = currentPos || (map ? map.getCenter() : DEFAULT_CENTER);
