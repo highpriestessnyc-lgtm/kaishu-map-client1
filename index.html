@@ -325,9 +325,51 @@
   }
   .geo-status.set{display:block; background:#12301e; color:#7fe0a8; border:1px solid #1f5a38;}
   .geo-status.unset{display:block; background:var(--panel-2); color:var(--muted); border:1px solid var(--line);}
+
+  /* ---- 暗証番号ロック ---- */
+  #lock-view{
+    position:fixed; inset:0; z-index:200; background:var(--ink);
+    display:none; flex-direction:column; align-items:center; justify-content:center; padding:24px;
+  }
+  #lock-view.show{display:flex;}
+  .lock-brand{font-size:12px; letter-spacing:.18em; color:var(--muted); font-weight:700;}
+  .lock-title{font-size:22px; font-weight:800; margin:10px 0 6px;}
+  .lock-sub{font-size:13px; color:var(--muted); margin-bottom:26px;}
+  .lock-dots{display:flex; gap:16px; margin-bottom:12px; height:18px;}
+  .lock-dot{width:16px; height:16px; border-radius:50%; border:2px solid var(--muted);}
+  .lock-dot.filled{background:var(--amber); border-color:var(--amber);}
+  .lock-msg{min-height:20px; font-size:13px; font-weight:700; color:var(--go); margin-bottom:18px;}
+  .lock-pad{display:grid; grid-template-columns:repeat(3,76px); gap:14px;}
+  .lock-key{
+    width:76px; height:76px; border-radius:50%; background:var(--panel); border:1px solid var(--line);
+    color:var(--white); font-size:28px; font-weight:800; cursor:pointer; touch-action:manipulation;
+    display:flex; align-items:center; justify-content:center;
+  }
+  .lock-key:active{background:var(--amber); color:#032233;}
+  .lock-key.blank{background:transparent; border:none; pointer-events:none;}
+  .lock-key.small{font-size:15px; color:var(--muted);}
+  @keyframes lock-shake{0%,100%{transform:translateX(0);}25%{transform:translateX(-9px);}75%{transform:translateX(9px);}}
+  .lock-shake{animation:lock-shake .3s ease 2;}
+  .home-tools{display:flex; gap:8px; margin-top:16px;}
+  .home-tool{
+    padding:8px 14px; border-radius:20px; background:var(--panel-2); border:1px solid var(--line);
+    color:var(--muted); font-size:12.5px; font-weight:700; cursor:pointer; touch-action:manipulation;
+  }
+  .home-tool:active{background:var(--amber); color:#032233;}
 </style>
 </head>
 <body>
+<div id="lock-view">
+  <div class="lock-brand">回収マップ</div>
+  <div class="lock-title">暗証番号を入力</div>
+  <div class="lock-sub">4桁の暗証番号を押してください</div>
+  <div class="lock-dots" id="lockDots">
+    <div class="lock-dot"></div><div class="lock-dot"></div><div class="lock-dot"></div><div class="lock-dot"></div>
+  </div>
+  <div class="lock-msg" id="lockMsg"></div>
+  <div class="lock-pad" id="lockPad"></div>
+</div>
+
 <div id="app">
 
   <div id="home-view">
@@ -335,6 +377,10 @@
       <div class="brand">回収マップ</div>
       <div class="home-date" id="homeDateLine">-- -- --</div>
       <div class="home-title">コースを選んでください</div>
+      <div class="home-tools">
+        <div class="home-tool" id="changePinBtn">🔑 暗証番号を変更</div>
+        <div class="home-tool" id="lockNowBtn">🔒 ロック</div>
+      </div>
     </div>
     <div id="courseCards"></div>
   </div>
@@ -445,6 +491,7 @@
 
 <script>
 (function(){
+  const PIN_ROW_ID = '__pin_setting__';
   const WEEKDAYS = ['sun','mon','tue','wed','thu','fri','sat'];
   const WEEKDAYS_JA = {sun:'日',mon:'月',tue:'火',wed:'水',thu:'木',fri:'金',sat:'土'};
   const todayKey = () => {
@@ -544,7 +591,7 @@
     try{
       const { data, error } = await sb.from('gomi_courses').select('*').order('sort_order', {ascending:true});
       if(error) throw error;
-      courses = (data || []).map(row => ({id: row.id, name: row.name}));
+      courses = (data || []).filter(row => row.id !== PIN_ROW_ID).map(row => ({id: row.id, name: row.name}));
     }catch(e){
       courses = [];
     }
@@ -1841,7 +1888,151 @@
     renderAll();
   };
 
+  // ================= 暗証番号ロック(4桁・初期0000・変更可能) =================
+  // 暗証番号はハッシュ化して共有DB(gomi_coursesの特殊行)に保存するので、
+  // 1台で変更すれば全員のスマホに反映される。未設定なら初期値0000。
+  let currentPinHash = null;
+  let pinEntry = '';
+  let pinFails = 0;
+  let pinLockUntil = 0;
+
+  async function pinHash(pin){
+    const text = 'kaishu-map-pin:' + pin;
+    if(window.crypto && crypto.subtle){
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2,'0')).join('');
+    }
+    let h = 0;
+    for(let i = 0; i < text.length; i++){ h = ((h << 5) - h + text.charCodeAt(i)) | 0; }
+    return 'fallback' + h;
+  }
+
+  async function loadPinHash(){
+    try{
+      const { data, error } = await sb.from('gomi_courses').select('*').eq('id', PIN_ROW_ID);
+      if(!error && data && data.length && typeof data[0].name === 'string' && data[0].name.startsWith('__pin__:')){
+        return data[0].name.slice('__pin__:'.length);
+      }
+    }catch(e){}
+    return await pinHash('0000');
+  }
+
+  function renderPinDots(){
+    document.querySelectorAll('#lockDots .lock-dot').forEach((d, i) => {
+      d.classList.toggle('filled', i < pinEntry.length);
+    });
+  }
+
+  function showLock(){
+    pinEntry = '';
+    renderPinDots();
+    document.getElementById('lockMsg').textContent = '';
+    document.getElementById('lock-view').classList.add('show');
+  }
+
+  async function tryUnlock(){
+    const h = await pinHash(pinEntry);
+    if(h === currentPinHash){
+      pinFails = 0;
+      try{ localStorage.setItem('kaishu-unlocked', h); }catch(e){}
+      document.getElementById('lock-view').classList.remove('show');
+      pinEntry = '';
+      renderPinDots();
+      return true;
+    }
+    pinFails++;
+    pinEntry = '';
+    renderPinDots();
+    const dots = document.getElementById('lockDots');
+    dots.classList.remove('lock-shake');
+    void dots.offsetWidth;
+    dots.classList.add('lock-shake');
+    if(pinFails >= 5){
+      pinLockUntil = Date.now() + 30000;
+      pinFails = 0;
+      document.getElementById('lockMsg').textContent = '間違いが続いたため30秒待ってください';
+    } else {
+      document.getElementById('lockMsg').textContent = '暗証番号が違います';
+    }
+    return false;
+  }
+
+  function buildLockPad(){
+    const pad = document.getElementById('lockPad');
+    const keys = ['1','2','3','4','5','6','7','8','9','','0','⌫'];
+    pad.innerHTML = keys.map(k =>
+      k === '' ? '<div class="lock-key blank"></div>'
+               : '<div class="lock-key'+(k === '⌫' ? ' small' : '')+'" data-k="'+k+'">'+k+'</div>'
+    ).join('');
+    pad.querySelectorAll('.lock-key[data-k]').forEach(el => {
+      el.onclick = async () => {
+        if(Date.now() < pinLockUntil){
+          document.getElementById('lockMsg').textContent = '少し待ってからもう一度どうぞ';
+          return;
+        }
+        document.getElementById('lockMsg').textContent = '';
+        const k = el.dataset.k;
+        if(k === '⌫'){
+          pinEntry = pinEntry.slice(0, -1);
+          renderPinDots();
+          return;
+        }
+        if(pinEntry.length >= 4) return;
+        pinEntry += k;
+        renderPinDots();
+        if(pinEntry.length === 4) await tryUnlock();
+      };
+    });
+  }
+
+  async function changePin(){
+    const cur = prompt('現在の暗証番号（4桁）を入力してください');
+    if(cur === null) return;
+    if(await pinHash(cur.trim()) !== currentPinHash){
+      alert('現在の暗証番号が違います');
+      return;
+    }
+    const next = prompt('新しい暗証番号（4桁の数字）を入力してください');
+    if(next === null) return;
+    if(!/^\d{4}$/.test(next.trim())){
+      alert('暗証番号は4桁の数字で入力してください');
+      return;
+    }
+    const again = prompt('確認のため、もう一度入力してください');
+    if(again === null) return;
+    if(again.trim() !== next.trim()){
+      alert('2回の入力が一致しませんでした');
+      return;
+    }
+    const h = await pinHash(next.trim());
+    try{
+      const { error } = await sb.from('gomi_courses').upsert({
+        id: PIN_ROW_ID, name: '__pin__:' + h, sort_order: -1
+      });
+      if(error) throw error;
+      currentPinHash = h;
+      try{ localStorage.setItem('kaishu-unlocked', h); }catch(e){}
+      showToast('暗証番号を変更しました');
+      alert('暗証番号を変更しました。次回から新しい番号で開いてください。');
+    }catch(e){
+      alert('変更の保存に失敗しました: ' + (e.message || e));
+    }
+  }
+
+  document.getElementById('changePinBtn').onclick = changePin;
+  document.getElementById('lockNowBtn').onclick = () => {
+    try{ localStorage.removeItem('kaishu-unlocked'); }catch(e){}
+    showLock();
+  };
+
   (async function boot(){
+    // 暗証番号ロック: 未解除なら先にロック画面を出す(解除済み端末はそのまま入れる)
+    buildLockPad();
+    currentPinHash = await loadPinHash();
+    let unlockedHash = null;
+    try{ unlockedHash = localStorage.getItem('kaishu-unlocked'); }catch(e){}
+    if(unlockedHash !== currentPinHash) showLock();
+
     // 地図の初期化に失敗しても、リストや保存機能は独立して動くようにする
     try{
       initMap();
