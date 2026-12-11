@@ -233,6 +233,14 @@
   .popup-phone{
     display:block; font-size:13px; font-weight:800; color:#7fe0a8; margin-bottom:8px; text-decoration:none;
   }
+  .popup-collected{
+    display:inline-block; font-size:13px; font-weight:800; color:#06210f; background:var(--done);
+    border-radius:8px; padding:4px 10px; margin-bottom:8px; font-variant-numeric:tabular-nums;
+  }
+  .li-done-time{
+    display:inline-block; color:#06210f; background:var(--done); border-radius:7px;
+    padding:1px 8px; font-weight:800; font-variant-numeric:tabular-nums;
+  }
   .li-edit{flex-shrink:0; width:34px; height:34px; border-radius:9px; background:var(--panel-2); border:1px solid var(--line);
     color:var(--muted); display:flex; align-items:center; justify-content:center; font-size:15px; cursor:pointer;}
   .empty-note{text-align:center; color:var(--muted); font-size:13px; margin-top:60px; line-height:1.8;}
@@ -588,21 +596,21 @@
 
   async function loadCollected(){
     try{
-      const { data, error } = await sb.from('gomi_collections').select('location_id, collected').eq('date', todayKey());
+      const { data, error } = await sb.from('gomi_collections').select('location_id, collected, updated_at').eq('date', todayKey());
       if(error) throw error;
       collectedMap = {};
-      (data || []).forEach(r => { if(r.collected) collectedMap[r.location_id] = true; });
+      (data || []).forEach(r => { if(r.collected) collectedMap[r.location_id] = r.updated_at || true; });
     }catch(e){
       collectedMap = {};
       showFatalBanner('回収状況の読み込みに失敗しました: ' + (e.message || e));
     }
   }
 
-  async function setCollectedRow(id, val){
+  async function setCollectedRow(id, val, ts){
     try{
       if(val){
         const { error } = await sb.from('gomi_collections')
-          .upsert({date: todayKey(), location_id: id, collected: true, updated_at: new Date().toISOString()});
+          .upsert({date: todayKey(), location_id: id, collected: true, updated_at: ts || new Date().toISOString()});
         if(error) throw error;
       } else {
         const { error } = await sb.from('gomi_collections').delete().eq('date', todayKey()).eq('location_id', id);
@@ -692,11 +700,26 @@
     });
   }
 
+  // 回収済みの時刻表示（collectedMap[id] は ISO時刻文字列。旧データの true は時刻なし）
+  function collectedTimeLabel(id){
+    const v = collectedMap[id];
+    if(!v || v === true) return '';
+    const d = new Date(v);
+    if(isNaN(d.getTime())) return '';
+    return String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0');
+  }
+
   function toggleCollected(id){
     const newVal = !collectedMap[id];
-    collectedMap[id] = newVal;
+    const ts = new Date().toISOString();
+    if(newVal){
+      collectedMap[id] = ts;
+    } else {
+      delete collectedMap[id];
+    }
     renderAll();
-    setCollectedRow(id, newVal);
+    if(newVal) showToast('✓ 回収済 ' + collectedTimeLabel(id) + ' を記録しました');
+    setCollectedRow(id, newVal, ts);
   }
 
   function renderMarkers(){
@@ -713,6 +736,7 @@
         '<div class="popup-addr"><b>📝入力:</b> '+escapeHtml(loc.address || '(未入力)')+'</div>'+
         '<div class="popup-addr map-addr"><b>📍地図上:</b> '+escapeHtml(loc.mapAddress || '取得中…')+'</div>'+
         (loc.phone ? '<a class="popup-phone" href="tel:'+escapeHtml(loc.phone)+'">📞 '+escapeHtml(loc.phone)+'</a>' : '')+
+        (done ? '<div class="popup-collected">✓ 回収済'+(collectedTimeLabel(loc.id) ? ' '+collectedTimeLabel(loc.id) : '')+'</div>' : '')+
         '<div class="popup-hint">長押ししてドラッグすると位置を修正できます</div>'+
         '<div class="popup-actions">'+
           '<button class="popup-btn edit" data-act="edit" data-id="'+loc.id+'">編集</button>'+
@@ -854,7 +878,8 @@
     }
     el.innerHTML = todays.map((loc, i) => {
       const done = !!collectedMap[loc.id];
-      let tag = (loc.schedule === 'daily' ? '毎日回収' : '曜日指定') + (loc.course ? ' ・ '+escapeHtml(loc.course) : '');
+      let tag = (done ? '<span class="li-done-time">✓ 回収済'+(collectedTimeLabel(loc.id) ? ' '+collectedTimeLabel(loc.id) : '')+'</span> ・ ' : '')
+        + (loc.schedule === 'daily' ? '毎日回収' : '曜日指定') + (loc.course ? ' ・ '+escapeHtml(loc.course) : '');
       if(currentPos){
         tag += ' ・ <span class="li-dist">'+formatDist(distMeters(currentPos, loc))+'</span>';
       }
@@ -1059,6 +1084,7 @@
       const open = adminExpandedId === loc.id;
       const sch = schedLabel(loc);
       const sub = '<span class="ad-sched '+(sch==='曜日未設定'?'none':'')+'">'+sch+'</span>'+
+        (collectedMap[loc.id] ? '<span class="li-done-time">✓ 回収済'+(collectedTimeLabel(loc.id) ? ' '+collectedTimeLabel(loc.id) : '')+'</span> ' : '')+
         escapeHtml(loc.course ? loc.course+' ・ ' : '')+escapeHtml(loc.address || loc.mapAddress || '(住所なし)');
       let panel = '';
       if(open){
