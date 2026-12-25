@@ -1873,11 +1873,14 @@
   };
 
   // ---- CSV一括インポート ----
+  // 列順: 店舗名,住所,コース,スケジュール,電話（見出し行があれば見出し名で列を判定）
+  // Excel保存のShift_JIS CSVにも対応
   function parseScheduleField(raw){
-    if(!raw || raw.trim() === '' || raw.trim() === '毎日') return 'daily';
+    const t = (raw || '').trim();
+    if(!t || t === '毎日') return 'daily';
     const map = {'月':'mon','火':'tue','水':'wed','木':'thu','金':'fri','土':'sat','日':'sun'};
-    const parts = raw.split(/[\/、,]/).map(s => s.trim()).filter(Boolean);
-    const days = parts.map(p => map[p]).filter(Boolean);
+    const days = [];
+    for(const ch of t){ if(map[ch] && !days.includes(map[ch])) days.push(map[ch]); }
     return days.length ? days : 'daily';
   }
 
@@ -1890,27 +1893,67 @@
     }catch(e){ return null; }
   }
 
+  function confirmInPage(message){
+    return new Promise(resolve => {
+      const ov = document.createElement('div');
+      ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px;';
+      ov.innerHTML = '<div style="background:var(--panel,#fff);color:var(--ink,#111);border-radius:14px;padding:20px;max-width:340px;width:100%;font-size:15px;line-height:1.6;">'
+        + '<div style="margin-bottom:16px;">' + escapeHtml(message) + '</div>'
+        + '<div style="display:flex;gap:10px;">'
+        + '<button id="csvConfirmCancel" style="flex:1;padding:12px;border-radius:10px;border:1px solid var(--line,#ccc);background:transparent;color:inherit;font-size:15px;">キャンセル</button>'
+        + '<button id="csvConfirmOk" style="flex:1;padding:12px;border-radius:10px;border:none;background:var(--amber,#38bdf8);color:#032233;font-weight:800;font-size:15px;">取り込む</button>'
+        + '</div></div>';
+      document.body.appendChild(ov);
+      ov.querySelector('#csvConfirmOk').onclick = () => { ov.remove(); resolve(true); };
+      ov.querySelector('#csvConfirmCancel').onclick = () => { ov.remove(); resolve(false); };
+    });
+  }
+
   document.getElementById('csvImportBtn').onclick = () => {
     document.getElementById('csvFileInput').click();
   };
 
-  document.getElementById('csvFileInput').addEventListener('change', (e) => {
+  document.getElementById('csvFileInput').addEventListener('change', async (e) => {
     const file = e.target.files[0];
     if(!file) return;
     const targetLabel = currentCourse !== 'all' ? ('「'+currentCourse+'」') : 'CSVのコース欄の内容';
-    if(!confirm('この内容を'+targetLabel+'として一括登録します。よろしいですか？')){
+    if(!await confirmInPage('この内容を'+targetLabel+'として一括登録します。よろしいですか？')){
       e.target.value = '';
       return;
     }
-    Papa.parse(file, {
-      encoding: 'UTF-8',
+    let text;
+    try{
+      const buf = await file.arrayBuffer();
+      try{ text = new TextDecoder('utf-8', {fatal:true}).decode(buf); }
+      catch(_){ text = new TextDecoder('shift_jis').decode(buf); }
+    }catch(_){
+      showToast('CSVの読み込みに失敗しました');
+      e.target.value = '';
+      return;
+    }
+    Papa.parse(text, {
       skipEmptyLines: true,
       complete: async (results) => {
         let rows = results.data;
-        if(rows.length && /^(店舗名|名前|name)$/i.test((rows[0][0]||'').trim())){
-          rows = rows.slice(1);
+        // 見出し行があれば列を見出し名で判定する
+        let col = {name:0, address:1, course:2, schedule:3, phone:4};
+        if(rows.length){
+          const head = rows[0].map(c => (c || '').trim());
+          const find = (re) => head.findIndex(c => re.test(c));
+          const ci = {
+            name: find(/店舗名|店名|名前|名称|name/i),
+            address: find(/住所|address/i),
+            course: find(/コース|course/i),
+            schedule: find(/スケジュール|曜日|回収日|schedule/i),
+            phone: find(/電話|phone|tel/i)
+          };
+          if(ci.name >= 0 || ci.address >= 0){
+            for(const k in ci){ if(ci[k] >= 0) col[k] = ci[k]; }
+            rows = rows.slice(1);
+          }
         }
-        rows = rows.filter(r => r[0] && r[0].trim());
+        const cell = (r, i) => (i >= 0 && r[i] ? String(r[i]).trim() : '');
+        rows = rows.filter(r => cell(r, col.name));
         if(rows.length === 0){
           showToast('読み込める行がありませんでした');
           e.target.value = '';
@@ -1920,12 +1963,12 @@
         const newLocs = [];
         for(let i = 0; i < rows.length; i++){
           const r = rows[i];
-          const name = (r[0] || '').trim();
-          const address = (r[1] || '').trim();
+          const name = cell(r, col.name);
+          const address = cell(r, col.address);
           // 今開いているコースの中で一括登録している場合は、そのコースを優先（CSVのコース欄は無視）
-          const course = (currentCourse !== 'all') ? currentCourse : (r[2] || '').trim();
-          const schedule = parseScheduleField(r[3] || '');
-          const phone = (r[4] || '').trim();
+          const course = (currentCourse !== 'all') ? currentCourse : cell(r, col.course);
+          const schedule = parseScheduleField(cell(r, col.schedule));
+          const phone = cell(r, col.phone);
           showToast('取り込み中… ('+(i+1)+'/'+rows.length+') '+name);
 
           let geo = null;
@@ -1950,8 +1993,8 @@
 
         locations = locations.concat(newLocs);
         renderAll();
-        showToast(rows.length+'件を取り込みました。位置がズレているピンは地図でドラッグして直してください');
         await upsertLocationRows(newLocs);
+        showToast(rows.length+'件を取り込みました。位置がズレているピンは地図でドラッグして直してください');
         e.target.value = '';
       },
       error: () => {
