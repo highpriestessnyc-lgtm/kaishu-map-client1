@@ -512,8 +512,8 @@
 
   // ---- Supabase接続 ----
   // ================= 導入時に書き換える設定 =================
-  const SUPABASE_URL = 'https://jghppeogccbkolozvoxi.supabase.co';
-  const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpnaHBwZW9nY2Nia29sb3p2b3hpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI2NTcyNDYsImV4cCI6MjEwODIzMzI0Nn0.iEGiRDrflM9CtEdkocVa1Ex0JT-XxUWctx3azN8jDfo';
+  const SUPABASE_URL = 'https://gebjrhwfaoyjgmysplhb.supabase.co';
+  const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdlYmpyaHdmYW95amdteXNwbGhiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODAyOTM0MjAsImV4cCI6MjA5NTg2OTQyMH0.uvRUg94EYo5bKCFJFLjf_bEqA4607gToTDje4HjgauA';
   const MAP_CENTER = {lat: 35.6812, lng: 139.7671};   // 地図の初期位置(営業エリアの中心の緯度経度)
   // ==========================================================
   let sb = null;
@@ -528,7 +528,7 @@
 
   async function loadLocations(){
     try{
-      const { data, error } = await sb.from('gomi_locations').select('*').order('created_at', {ascending:true});
+      const { data, error } = await sb.from('client1_gomi_locations').select('*').order('created_at', {ascending:true});
       if(error) throw error;
       locations = (data || []).map(row => ({
         id: row.id, name: row.name, address: row.address || '', course: row.course || '',
@@ -543,7 +543,7 @@
 
   async function upsertLocationRow(loc){
     try{
-      const { error } = await sb.from('gomi_locations').upsert({
+      const { error } = await sb.from('client1_gomi_locations').upsert({
         id: loc.id, name: loc.name, address: loc.address, course: loc.course,
         lat: loc.lat, lng: loc.lng, schedule: loc.schedule, map_address: loc.mapAddress || '',
         sort_order: loc.sortOrder || 0, phone: loc.phone || ''
@@ -556,7 +556,7 @@
 
   async function upsertLocationRows(rows){
     try{
-      const { error } = await sb.from('gomi_locations').upsert(rows.map(loc => ({
+      const { error } = await sb.from('client1_gomi_locations').upsert(rows.map(loc => ({
         id: loc.id, name: loc.name, address: loc.address, course: loc.course,
         lat: loc.lat, lng: loc.lng, schedule: loc.schedule, map_address: loc.mapAddress || '',
         sort_order: loc.sortOrder || 0, phone: loc.phone || ''
@@ -569,8 +569,8 @@
 
   async function deleteLocationRow(id){
     try{
-      await sb.from('gomi_collections').delete().eq('location_id', id);
-      const { error } = await sb.from('gomi_locations').delete().eq('id', id);
+      await sb.from('client1_gomi_collections').delete().eq('location_id', id);
+      const { error } = await sb.from('client1_gomi_locations').delete().eq('id', id);
       if(error) throw error;
     }catch(e){
       showFatalBanner('削除に失敗しました: ' + (e.message || e));
@@ -579,8 +579,8 @@
 
   async function deleteLocationRows(ids){
     try{
-      await sb.from('gomi_collections').delete().in('location_id', ids);
-      const { error } = await sb.from('gomi_locations').delete().in('id', ids);
+      await sb.from('client1_gomi_collections').delete().in('location_id', ids);
+      const { error } = await sb.from('client1_gomi_locations').delete().in('id', ids);
       if(error) throw error;
     }catch(e){
       showFatalBanner('一括削除に失敗しました: ' + (e.message || e));
@@ -589,7 +589,7 @@
 
   async function loadCourses(){
     try{
-      const { data, error } = await sb.from('gomi_courses').select('*').order('sort_order', {ascending:true});
+      const { data, error } = await sb.from('client1_gomi_courses').select('*').order('sort_order', {ascending:true});
       if(error) throw error;
       courses = (data || []).filter(row => row.id !== PIN_ROW_ID).map(row => ({id: row.id, name: row.name}));
     }catch(e){
@@ -602,7 +602,7 @@
     courses.push({id: row.id, name});
     renderHome();
     try{
-      const { error } = await sb.from('gomi_courses').insert(row);
+      const { error } = await sb.from('client1_gomi_courses').insert(row);
       if(error) throw error;
     }catch(e){
       showFatalBanner('コースの追加に失敗しました: ' + (e.message || e));
@@ -629,11 +629,11 @@
     try{
       if(affected.length) await upsertLocationRows(affected);
       if(existing){
-        const { error } = await sb.from('gomi_courses').update({name: newName}).eq('id', existing.id);
+        const { error } = await sb.from('client1_gomi_courses').update({name: newName}).eq('id', existing.id);
         if(error) throw error;
       } else {
         const created = courses[courses.length - 1];
-        const { error } = await sb.from('gomi_courses').insert({id: created.id, name: created.name, sort_order: Date.now()});
+        const { error } = await sb.from('client1_gomi_courses').insert({id: created.id, name: created.name, sort_order: Date.now()});
         if(error) throw error;
       }
     }catch(e){
@@ -643,7 +643,7 @@
 
   async function loadCollected(){
     try{
-      const { data, error } = await sb.from('gomi_collections').select('location_id, collected, updated_at').eq('date', todayKey());
+      const { data, error } = await sb.from('client1_gomi_collections').select('location_id, collected, updated_at').eq('date', todayKey());
       if(error) throw error;
       collectedMap = {};
       (data || []).forEach(r => { if(r.collected) collectedMap[r.location_id] = r.updated_at || true; });
@@ -656,11 +656,11 @@
   async function setCollectedRow(id, val, ts){
     try{
       if(val){
-        const { error } = await sb.from('gomi_collections')
+        const { error } = await sb.from('client1_gomi_collections')
           .upsert({date: todayKey(), location_id: id, collected: true, updated_at: ts || new Date().toISOString()});
         if(error) throw error;
       } else {
-        const { error } = await sb.from('gomi_collections').delete().eq('date', todayKey()).eq('location_id', id);
+        const { error } = await sb.from('client1_gomi_collections').delete().eq('date', todayKey()).eq('location_id', id);
         if(error) throw error;
       }
     }catch(e){
@@ -671,16 +671,16 @@
   let locReloadTimer = null;
   function subscribeRealtime(){
     if(!sb) return;
-    sb.channel('gomi-sync')
-      .on('postgres_changes', {event:'*', schema:'public', table:'gomi_locations'}, () => {
+    sb.channel('client1-gomi-sync')
+      .on('postgres_changes', {event:'*', schema:'public', table:'client1_gomi_locations'}, () => {
         // 一括更新(並べ替え等)で大量に通知が来るのでまとめて1回だけ再読込
         clearTimeout(locReloadTimer);
         locReloadTimer = setTimeout(async () => { await loadLocations(); renderAll(); }, 400);
       })
-      .on('postgres_changes', {event:'*', schema:'public', table:'gomi_collections'}, async () => {
+      .on('postgres_changes', {event:'*', schema:'public', table:'client1_gomi_collections'}, async () => {
         await loadCollected(); renderAll();
       })
-      .on('postgres_changes', {event:'*', schema:'public', table:'gomi_courses'}, async () => {
+      .on('postgres_changes', {event:'*', schema:'public', table:'client1_gomi_courses'}, async () => {
         await loadCourses(); renderAll();
       })
       .subscribe();
@@ -1997,7 +1997,7 @@
 
   async function loadPinHash(){
     try{
-      const { data, error } = await sb.from('gomi_courses').select('*').eq('id', PIN_ROW_ID);
+      const { data, error } = await sb.from('client1_gomi_courses').select('*').eq('id', PIN_ROW_ID);
       if(!error && data && data.length && typeof data[0].name === 'string' && data[0].name.startsWith('__pin__:')){
         return data[0].name.slice('__pin__:'.length);
       }
@@ -2094,7 +2094,7 @@
     }
     const h = await pinHash(next.trim());
     try{
-      const { error } = await sb.from('gomi_courses').upsert({
+      const { error } = await sb.from('client1_gomi_courses').upsert({
         id: PIN_ROW_ID, name: '__pin__:' + h, sort_order: -1
       });
       if(error) throw error;
